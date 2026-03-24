@@ -9,14 +9,16 @@ from typing import Dict, List, Optional, Tuple
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import CommandStart
-from aiogram.types import CallbackQuery, InlineKeyboardButton, Message
+from aiogram.types import CallbackQuery, FSInputFile, InlineKeyboardButton, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from openpyxl import load_workbook
 
 
-DEFAULT_EXCEL_PATH = r"c:\Users\Пользователь\Downloads\Telegram Desktop\ТЗ на бота.xlsx"
+DEFAULT_EXCEL_PATH = r"c:\Users\Пользователь\Downloads\ТЗ на бота (2).xlsx"
 BOT_TOKEN = "8771023421:AAHVtqNL6qIGH2jL3bkn4VlaqG9mNz2Z2xs"
 SUCCESS_FALLBACK = "Ты умничка, посмотри на свою фоточку, где ты стройная"
+GOBLIN_STEP_TEXT = 'Распечатать и повешать "Закон гоблина"'
+GOBLIN_DOC_PATH = os.path.join(os.path.dirname(__file__), "goblins_order.docx")
 
 
 @dataclass
@@ -88,11 +90,11 @@ def load_data_from_excel(path: str) -> BotData:
             return ""
         return str(value).strip()
 
-    title = cell(1, 1) or "Бот"
-    main_question = cell(2, 1) or "Выбери вариант"
+    title = cell(1, 1) or "HELP от Юлии"
+    main_question = cell(2, 1) or "Что случилось? Выбери вариант!"
 
-    emotional_options = [cell(r, 1) for r in range(3, 9) if cell(r, 1)]
-    food_options = [cell(r, 2) for r in range(3, 12) if cell(r, 2)]
+    emotional_options: List[str] = []
+    food_options: List[str] = []
 
     emotional_scenarios: Dict[str, EmotionalScenario] = {}
     food_scenarios: Dict[str, FoodScenario] = {}
@@ -124,7 +126,8 @@ def load_data_from_excel(path: str) -> BotData:
             continue
 
         if current_emotional_key:
-            if a and not normalize(a).startswith("НЕ ПОМОГАЕТ") and "ФАЙЛ ВЛОЖИТЬ" not in normalize(a):
+            is_connector = normalize(a) == "НЕ ПОМОГАЕТ"
+            if a and not is_connector and "ФАЙЛ ВЛОЖИТЬ" not in normalize(a):
                 success = SUCCESS_FALLBACK
                 if b and normalize(b) not in {"ПОМОГЛО", "ВЫБИРАТЬ НЕ НАДО, ВЫВАЛИВАЮТСЯ СРАЗУ ВСЕ ВАРИАНТЫ"}:
                     success = b
@@ -154,14 +157,10 @@ def build_keyboard(items: List[Tuple[str, str]], width: int = 2) -> InlineKeyboa
     return kb
 
 
-def main_menu_kb() -> InlineKeyboardBuilder:
-    return build_keyboard(
-        [
-            ("Чувствую, что еда берет верх", "opt:emo_group"),
-            ("Предстоит кушать вне дома", "opt:food_group")
-        ],
-        width=2,
-    )
+def main_menu_kb(emotional_choices: List[str], food_choices: List[str]) -> InlineKeyboardBuilder:
+    items = [(text, f"opt:emo:{idx}") for idx, text in enumerate(emotional_choices)]
+    items.extend((text, f"opt:food:{idx}") for idx, text in enumerate(food_choices))
+    return build_keyboard(items, width=2)
 
 
 class QABot:
@@ -173,9 +172,9 @@ class QABot:
         self.emotional_choices = [
             "Хочется праздника",
             "Девочку расстроили",
-            "Сейчас сорвусь",
-            "Вечерний жор",
-            "Хочется вкусного",
+            "Чувствую, что сорвусь",
+            "Напал вечерний жор",
+            "Хочется вкуса (пироженка/десерт)",
         ]
         self.food_choices = [
             "Пришли гости",
@@ -195,13 +194,16 @@ class QABot:
             normalize("Самолет"): normalize("САМОЛЕТ"),
             normalize("Коммандировка"): normalize("КОММАНДИРОВКА"),
         }
+        self.emotional_aliases = {
+            normalize("НАПАЛ ВЕЧЕРНИЙ ЖОР"): normalize("ВЕЧЕРНИЙ ЖОР"),
+        }
 
         self.router.message.register(self.start, CommandStart())
         self.router.callback_query.register(self.handle_callback, F.data.startswith("opt:"))
         self.router.callback_query.register(self.handle_callback, F.data.startswith("emo:"))
 
     async def start(self, message: Message) -> None:
-        kb = main_menu_kb()
+        kb = main_menu_kb(self.emotional_choices, self.food_choices)
         await message.answer(
             f"{self.data.title}\n\n{self.data.main_question}",
             reply_markup=kb.as_markup(),
@@ -210,23 +212,15 @@ class QABot:
     async def show_main_menu(self, query: CallbackQuery) -> None:
         await query.message.edit_text(
             f"{self.data.title}\n\n{self.data.main_question}",
-            reply_markup=main_menu_kb().as_markup(),
+            reply_markup=main_menu_kb(self.emotional_choices, self.food_choices).as_markup(),
         )
-
-    async def show_emotional_group(self, query: CallbackQuery) -> None:
-        items = [(text, f"opt:emo:{idx}") for idx, text in enumerate(self.emotional_choices)]
-        items.append(("В меню", "opt:menu"))
-        kb = build_keyboard(items, width=1)
-        await query.message.edit_text("Выбери ситуацию:", reply_markup=kb.as_markup())
-
-    async def show_food_group(self, query: CallbackQuery) -> None:
-        items = [(text, f"opt:food:{idx}") for idx, text in enumerate(self.food_choices)]
-        items.append(("В меню", "opt:menu"))
-        kb = build_keyboard(items, width=1)
-        await query.message.edit_text("Выбери ситуацию вне дома:", reply_markup=kb.as_markup())
 
     async def start_emotional_scenario(self, query: CallbackQuery, option_text: str) -> None:
         key = match_scenario(option_text, self.emotional_index)
+        if not key:
+            alias = self.emotional_aliases.get(normalize(option_text))
+            if alias:
+                key = self.emotional_index.get(alias)
         if not key:
             await query.answer("Сценарий не найден", show_alert=True)
             return
@@ -241,15 +235,14 @@ class QABot:
 
     async def render_emotional_step(self, query: CallbackQuery, scenario: EmotionalScenario, step_idx: int) -> None:
         step = scenario.steps[step_idx]
-        kb = build_keyboard(
-            [
-                ("Помогло", "emo:ok"),
-                ("Не помогает", "emo:next"),
-                ("В меню", "opt:menu"),
-            ],
-            width=2,
-        )
+        items = [("Помогло", "emo:ok")]
+        if step_idx < len(scenario.steps) - 1:
+            items.append(("Не помогает", "emo:next"))
+        items.append(("В меню", "opt:menu"))
+        kb = build_keyboard(items, width=2)
         await query.message.edit_text(step.text, reply_markup=kb.as_markup())
+        if normalize(step.text) == normalize(GOBLIN_STEP_TEXT) and os.path.exists(GOBLIN_DOC_PATH):
+            await query.message.answer_document(FSInputFile(GOBLIN_DOC_PATH))
 
     async def complete_food_scenario(self, query: CallbackQuery, option_text: str) -> None:
         key = match_scenario(option_text, self.food_index)
@@ -288,7 +281,7 @@ class QABot:
             kb = build_keyboard([("В меню", "opt:menu")], width=1)
             self.user_state.pop(query.from_user.id, None)
             await query.message.edit_text(
-                "Если ничего не помогает, сделай паузу, подыши и вернись к меню.",
+                "Это был последний шаг сценария.",
                 reply_markup=kb.as_markup(),
             )
             return
@@ -301,16 +294,6 @@ class QABot:
 
         if data == "opt:menu":
             await self.show_main_menu(query)
-            await query.answer()
-            return
-
-        if data == "opt:emo_group":
-            await self.show_emotional_group(query)
-            await query.answer()
-            return
-
-        if data == "opt:food_group":
-            await self.show_food_group(query)
             await query.answer()
             return
 
